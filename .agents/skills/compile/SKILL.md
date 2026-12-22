@@ -1,11 +1,11 @@
 ---
 name: compile
-description: Universal live compiler visualizer (Rust, TypeScript/TSX, Vue, Svelte, Astro, Go, Python, C/C++ CMake/Make, Java/Kotlin Gradle/Maven, Zig, C#/.NET, Dart/Flutter, PHP, & custom --cmd) dengan enkripsi AES-256-GCM, autentikasi HMAC-SHA256, reverse proxy loopback-only, dan isolasi keamanan ketat.
+description: Android-Only universal live compiler visualizer for Google Antigravity Android (Rust, TypeScript/TSX, Vue, Svelte, Astro, Go, Python, C/C++ CMake/Make, Java/Kotlin Gradle/Maven, Zig, C#/.NET, Dart/Flutter, PHP, & custom --cmd) with AES-256-GCM encryption, HMAC-SHA256 auth, and loopback reverse proxy.
 ---
 
-# `/compile` — Universal Secure Antigravity Live Compiler (`agv-viz`)
+# `/compile` — Android-Only Universal Secure Antigravity Live Compiler (`agv-viz`)
 
-Gunakan skill ini saat user memanggil `/compile`, meminta kompilasi proyek bahasa/framework apa pun (Rust, React TSX, Vue, Svelte, Astro, Next.js/Nuxt, Go, Python, C/C++, Java/Kotlin, Zig, C#/.NET, Dart/Flutter, PHP, atau perintah kustom `--cmd`), memantau error/warning kompiler secara live, atau membuka preview aplikasi web/full-stack di Antigravity (Android/Desktop/Web).
+Gunakan skill ini khusus untuk **Google Antigravity Android** saat user memanggil `/compile`, meminta kompilasi proyek bahasa/framework apa pun (Rust, React TSX, Vue, Svelte, Astro, Next.js/Nuxt, Go, Python, C/C++, Java/Kotlin, Zig, C#/.NET, Dart/Flutter, PHP, atau perintah kustom `--cmd`), memantau error/warning kompiler secara live, atau membuka preview aplikasi web/full-stack di Antigravity Android Preview. (Untuk Desktop/Web Antigravity, user dapat menjalankan perintah compiler langsung di terminal.)
 
 ## 1. Pastikan Binary `agv-viz` Tersedia (Otomatis di Konversasi / VM Mana Saja)
 Cari binary di urutan berikut:
