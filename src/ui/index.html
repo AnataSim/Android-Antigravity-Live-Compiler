@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>agv-viz — Antigravity Compiler Visualizer</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #121722;
+      --panel-2: #181f2e;
+      --border: #252f44;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --red: #f85149;
+      --yellow: #d29922;
+      --purple: #bc8cff;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 24px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #58a6ff, #bc8cff);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 14px;
+      color: #0b0e14;
+    }
+    .title h1 { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .title p { font-size: 12px; color: var(--muted); font-family: ui-monospace, monospace; }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .status-compiling .dot { background: var(--accent); animation: pulse 1s infinite; }
+    .status-success .dot { background: var(--green); }
+    .status-failed .dot { background: var(--red); }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover { border-color: var(--accent); color: #fff; }
+    button.primary { background: var(--accent); color: #0b0e14; border-color: var(--accent); }
+    button.primary:hover { filter: brightness(1.1); }
+    button.active { border-color: var(--green); color: var(--green); }
+    main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 48px; }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .stat-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .stat-value { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .c-red { color: var(--red); }
+    .c-yellow { color: var(--yellow); }
+    .c-green { color: var(--green); }
+    .c-accent { color: var(--accent); }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .tab {
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      border-radius: 0;
+      padding: 10px 14px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .diag-list { display: flex; flex-direction: column; gap: 12px; }
+    .diag-card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--muted);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .diag-card.error { border-left-color: var(--red); }
+    .diag-card.warning { border-left-color: var(--yellow); }
+    .diag-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .diag-level {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 2px 7px;
+      border-radius: 4px;
+    }
+    .diag-level.error { background: rgba(248,81,73,0.16); color: var(--red); }
+    .diag-level.warning { background: rgba(210,153,34,0.16); color: var(--yellow); }
+    .diag-loc { font-family: ui-monospace, monospace; font-size: 12px; color: var(--accent); }
+    .diag-msg { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+    pre.snippet, pre.console {
+      background: #080b10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.45;
+      color: #c9d1d9;
+    }
+    pre.console { max-height: 520px; overflow-y: auto; }
+    .empty {
+      text-align: center;
+      padding: 40px 20px;
+      color: var(--muted);
+    }
+    .file-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 8px;
+      font-family: ui-monospace, monospace;
+      font-size: 12px;
+    }
+    .file-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 7px 10px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .file-item.dir { color: var(--accent); font-weight: 600; }
+    iframe.preview-frame {
+      width: 100%;
+      height: 540px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fff;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logo">AGV</div>
+      <div class="title">
+        <h1>
+          <span id="projectName">Loading...</span>
+          <span class="badge" id="kindBadge">Detecting</span>
+          <span class="badge" style="color:var(--purple);border-color:rgba(188,140,255,0.35);">🔒 AES-256-GCM + HMAC-SHA256</span>
+          <span class="badge hidden" id="proxyBadge" style="color:var(--green);border-color:rgba(63,185,80,0.35);"></span>
+        </h1>
+        <p id="cmdLabel">—</p>
+      </div>
+    </div>
+    <div class="controls">
+      <span class="status-pill" id="statusPill"><span class="dot"></span><span id="statusText">Idle</span></span>
+      <button id="watchBtn" onclick="toggleWatch()">Watch: ON</button>
+      <button class="primary" onclick="triggerBuild()">Rebuild Now</button>
+      <button id="previewBtn" class="hidden" style="background:var(--green);color:#0b0e14;border-color:var(--green);" onclick="openPreview()">Show Preview</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="stats">
+      <div class="stat-card">
+        <div class="stat-label">Errors</div>
+        <div class="stat-value c-red" id="errCount">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Warnings</div>
+        <div class="stat-value c-yellow" id="warnCount">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Last Build Time</div>
+        <div class="stat-value c-accent" id="buildTime">0 ms</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Builds Run</div>
+        <div class="stat-value c-green" id="buildCount">0</div>
+      </div>
+    </section>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="diagnostics" onclick="switchTab('diagnostics')">Diagnostics</button>
+      <button class="tab" data-tab="console" onclick="switchTab('console')">Live Console</button>
+      <button class="tab" data-tab="files" onclick="switchTab('files')">Project Files</button>
+    </div>
+
+    <section class="panel" id="tab-diagnostics">
+      <div class="diag-list" id="diagList">
+        <div class="empty">Waiting for encrypted compiler telemetry...</div>
+      </div>
+    </section>
+
+    <section class="panel hidden" id="tab-console">
+      <pre class="console" id="consoleOut">No logs yet.</pre>
+    </section>
+
+    <section class="panel hidden" id="tab-files">
+      <div class="file-list" id="fileList"></div>
+    </section>
+  </main>
+
+  <script>
+    // Ephemeral per-session 256-bit keys injected in-memory on same-origin GET /
+    const AGV_ENC_KEY_HEX = "__AGV_ENC_KEY_HEX__";
+    const AGV_MAC_KEY_HEX = "__AGV_MAC_KEY_HEX__";
+
+    let currentTab = 'diagnostics';
+    let lastState = null;
+    let lastVersion = -1;
+    let encKeyObj = null;
+    let macKeyObj = null;
+
+    function hexToBytes(hex) {
+      const out = new Uint8Array(hex.length / 2);
+      for (let i = 0; i < out.length; i++) {
+        out[i] = parseInt(hex.substr(i * 2, 2), 16);
+      }
+      return out;
+    }
+
+    function bytesToHex(buf) {
+      return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function base64ToBytes(b64) {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    async function ensureCryptoKeys() {
+      if (encKeyObj && macKeyObj) return true;
+      if (!window.crypto || !window.crypto.subtle) {
+        document.getElementById('diagList').innerHTML =
+          '<div class="empty c-red">Secure Context (WebCrypto) required for AES-256-GCM + HMAC-SHA256 verification.</div>';
+        return false;
+      }
+      encKeyObj = await crypto.subtle.importKey(
+        'raw', hexToBytes(AGV_ENC_KEY_HEX), { name: 'AES-GCM' }, false, ['decrypt']
+      );
+      macKeyObj = await crypto.subtle.importKey(
+        'raw', hexToBytes(AGV_MAC_KEY_HEX), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+      );
+      return true;
+    }
+
+    async function secureFetch(method, path, bodyStr = '') {
+      if (!(await ensureCryptoKeys())) return null;
+      const enc = new TextEncoder();
+      const bodyBytes = enc.encode(bodyStr);
+      const bodyHashBuf = await crypto.subtle.digest('SHA-256', bodyBytes);
+      const bodyHashHex = bytesToHex(bodyHashBuf);
+
+      const ts = String(Math.floor(Date.now() / 1000));
+      const nonceBytes = new Uint8Array(16);
+      crypto.getRandomValues(nonceBytes);
+      const nonce = bytesToHex(nonceBytes);
+
+      const canonical = `${method}\n${path}\n${ts}\n${nonce}\n${bodyHashHex}`;
+      const sigBuf = await crypto.subtle.sign('HMAC', macKeyObj, enc.encode(canonical));
+      const sigHex = bytesToHex(sigBuf);
+
+      const res = await fetch(path, {
+        method,
+        cache: 'no-store',
+        headers: {
+          'X-AGV-Timestamp': ts,
+          'X-AGV-Nonce': nonce,
+          'X-AGV-Signature': sigHex,
+        },
+        body: method === 'POST' && bodyStr ? bodyStr : undefined,
+      });
+      if (!res.ok) return null;
+
+      const env = await res.json();
+      if (env.v !== 1 || env.alg !== 'AES-256-GCM') throw new Error('Invalid cipher envelope');
+
+      const iv = hexToBytes(env.iv);
+      const ct = base64ToBytes(env.ct);
+      const tag = hexToBytes(env.tag);
+      const combined = new Uint8Array(ct.length + tag.length);
+      combined.set(ct, 0);
+      combined.set(tag, ct.length);
+
+      const aad = enc.encode(`agv-viz-v1|${path}|${env.ts}`);
+      const plainBuf = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
+        encKeyObj,
+        combined
+      );
+      return JSON.parse(new TextDecoder().decode(plainBuf));
+    }
+
+    function switchTab(name) {
+      currentTab = name;
+      document.querySelectorAll('.tab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === name);
+      });
+      ['diagnostics', 'console', 'files'].forEach(t => {
+        document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
+      });
+    }
+
+    function openPreview() {
+      const targetUrl = (lastState && lastState.preview_url) ? lastState.preview_url : '/preview/';
+      window.location.href = targetUrl;
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function render(state) {
+      lastState = state;
+      document.getElementById('projectName').textContent = state.project_name;
+      document.getElementById('kindBadge').textContent = state.project_kind_label;
+
+      const proxyBadge = document.getElementById('proxyBadge');
+      if (state.proxies && state.proxies.length > 0) {
+        const p = state.proxies[0];
+        proxyBadge.textContent = `Proxy ${p.prefix} → ${p.target}`;
+        proxyBadge.classList.remove('hidden');
+      } else {
+        proxyBadge.classList.add('hidden');
+      }
+
+      const extraBackend = state.backend_status ? `  •  Backend: ${state.backend_status}` : '';
+      document.getElementById('cmdLabel').textContent = state.command_label + '  •  ' + state.project_dir + extraBackend;
+
+      const pill = document.getElementById('statusPill');
+      pill.className = 'status-pill status-' + state.status;
+      document.getElementById('statusText').textContent = state.status;
+
+      const watchBtn = document.getElementById('watchBtn');
+      watchBtn.textContent = state.watch_enabled ? 'Watch: ON' : 'Watch: OFF';
+      watchBtn.classList.toggle('active', state.watch_enabled);
+
+      const canPreview = state.status === 'success' && state.has_web_preview !== false;
+      const previewBtn = document.getElementById('previewBtn');
+      previewBtn.classList.toggle('hidden', !canPreview);
+
+      document.getElementById('errCount').textContent = state.error_count;
+      document.getElementById('warnCount').textContent = state.warning_count;
+      document.getElementById('buildTime').textContent = state.last_duration_ms + ' ms';
+      document.getElementById('buildCount').textContent = state.build_count;
+
+      const diagList = document.getElementById('diagList');
+      if (!state.diagnostics || state.diagnostics.length === 0) {
+        diagList.innerHTML = state.status === 'success'
+          ? `<div class="empty">
+               <div class="c-green" style="margin-bottom:${canPreview ? '14px' : '0'};font-weight:600;">Build succeeded with 0 errors and 0 warnings.</div>
+               ${canPreview ? '<button style="background:var(--green);color:#0b0e14;border-color:var(--green);" onclick="openPreview()">Show Preview</button>' : ''}
+             </div>`
+          : '<div class="empty">No diagnostics reported.</div>';
+      } else {
+        diagList.innerHTML = state.diagnostics.map(d => {
+          const loc = d.file ? `${d.file}${d.line ? ':' + d.line : ''}${d.column ? ':' + d.column : ''}` : '';
+          const code = d.code ? `<span class="badge">${escapeHtml(d.code)}</span>` : '';
+          const snippet = d.rendered ? `<pre class="snippet">${escapeHtml(d.rendered)}</pre>` : '';
+          return `
+            <div class="diag-card ${escapeHtml(d.level)}">
+              <div class="diag-head">
+                <span class="diag-level ${escapeHtml(d.level)}">${escapeHtml(d.level)}</span>
+                ${code}
+                ${loc ? `<span class="diag-loc">${escapeHtml(loc)}</span>` : ''}
+              </div>
+              <div class="diag-msg">${escapeHtml(d.message)}</div>
+              ${snippet}
+            </div>
+          `;
+        }).join('');
+      }
+
+      const consoleOut = document.getElementById('consoleOut');
+      consoleOut.textContent = (state.logs && state.logs.length) ? state.logs.join('\n') : 'No compiler output yet.';
+
+      const fileList = document.getElementById('fileList');
+      fileList.innerHTML = (state.files || []).map(f => `
+        <div class="file-item ${f.is_dir ? 'dir' : ''}">
+          <span>${f.is_dir ? '📁 ' : '📄 '}${escapeHtml(f.path)}</span>
+          <span>${f.is_dir ? '' : f.size + ' B'}</span>
+        </div>
+      `).join('');
+    }
+
+    async function fetchState() {
+      try {
+        const data = await secureFetch('GET', '/__agv/state');
+        if (data && data.version !== lastVersion) {
+          lastVersion = data.version;
+          render(data);
+        }
+      } catch (_) {}
+    }
+
+    async function triggerBuild() {
+      try {
+        await secureFetch('POST', '/__agv/build');
+        setTimeout(fetchState, 250);
+      } catch (_) {}
+    }
+
+    async function toggleWatch() {
+      try {
+        await secureFetch('POST', '/__agv/watch/toggle');
+        fetchState();
+      } catch (_) {}
+    }
+
+    fetchState();
+    setInterval(fetchState, 1000);
+  </script>
+</body>
+</html>
