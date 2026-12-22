@@ -67,11 +67,65 @@ pub fn run_build(state: &SharedState, custom_cmd: Option<&str>) {
                     command
                 }
             }
+            ProjectKind::Go => {
+                let mut command = Command::new("go");
+                command.args(["build", "./..."]);
+                command
+            }
+            ProjectKind::Python => {
+                let mut command = Command::new("python3");
+                command.args(["-m", "compileall", "-q", "."]);
+                command
+            }
+            ProjectKind::CMake => {
+                let mut command = Command::new("sh");
+                command.arg("-c").arg("cmake -B build && cmake --build build");
+                command
+            }
+            ProjectKind::Make => Command::new("make"),
+            ProjectKind::Gradle => {
+                let mut command = Command::new("sh");
+                if project_dir.join("gradlew").exists() {
+                    command.arg("-c").arg("./gradlew classes");
+                } else {
+                    command.arg("-c").arg("gradle classes");
+                }
+                command
+            }
+            ProjectKind::Maven => {
+                let mut command = Command::new("mvn");
+                command.args(["-q", "compile"]);
+                command
+            }
+            ProjectKind::Zig => {
+                let mut command = Command::new("zig");
+                command.arg("build");
+                command
+            }
+            ProjectKind::DotNet => {
+                let mut command = Command::new("dotnet");
+                command.args(["build", "--nologo"]);
+                command
+            }
+            ProjectKind::DartFlutter => {
+                let mut command = Command::new("sh");
+                if project_dir.join("web").is_dir() {
+                    command.arg("-c").arg("flutter build web");
+                } else {
+                    command.arg("-c").arg("dart analyze");
+                }
+                command
+            }
+            ProjectKind::Php => {
+                let mut command = Command::new("sh");
+                command.arg("-c").arg("find . -maxdepth 4 -name '*.php' -not -path './vendor/*' -exec php -l {} +");
+                command
+            }
             ProjectKind::Unknown => {
                 let mut command = Command::new("sh");
                 command
                     .arg("-c")
-                    .arg("echo 'No Cargo.toml or package.json detected. Use --cmd to specify a compiler command.'");
+                    .arg("echo 'No known build manifest detected. Pass --cmd \"<your compiler command>\" to compile any language.'");
                 command
             }
         }
@@ -379,10 +433,19 @@ pub fn parse_cargo_json_line(line: &str) -> Option<Diagnostic> {
     })
 }
 
-/// Parses TypeScript (`file.ts(line,col): error TSxxxx: msg` or `file.tsx:line:col - error TSxxxx: msg`) lines.
+/// Universal diagnostic parser supporting:
+/// - TypeScript / C# / MSBuild: `file(line,col): error CODE: msg` & `file:line:col - error CODE: msg`
+/// - GCC / Clang / Zig / Java / Kotlin / Rustc: `file:line:col: error: msg` & `file:line: error: msg`
+/// - Go: `./main.go:12:5: undefined: foo`
+/// - Python: `SyntaxError: ...` / `File "app.py", line 10`
+/// - PHP: `Parse error: ... in file.php on line 10`
 pub fn parse_tsc_or_generic_line(line: &str) -> Option<Diagnostic> {
     let trimmed = line.trim();
-    // Format 1: src/index.ts(10,5): error TS2322: Type '...'
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Format 1: TypeScript / MSBuild / C# -> src/index.ts(10,5): error TS2322: Type '...'
     if let Some(paren_start) = trimmed.find('(') {
         if let Some(paren_end) = trimmed[paren_start..].find("): ") {
             let file = &trimmed[..paren_start];
@@ -396,14 +459,143 @@ pub fn parse_tsc_or_generic_line(line: &str) -> Option<Diagnostic> {
             }
         }
     }
-    // Format 2: src/App.tsx:10:5 - error TS2322: Type '...'
+
+    // Format 2: TypeScript colon style -> src/App.tsx:10:5 - error TS2322: Type '...'
     if let Some((loc_part, rest)) = trimmed.split_once(" - ") {
         let parts: Vec<&str> = loc_part.rsplitn(3, ':').collect();
         if parts.len() == 3 {
-            if let (Ok(col_n), Ok(line_n)) = (parts[0].trim().parse::<u64>(), parts[1].trim().parse::<u64>()) {
+            if let (Ok(col_n), Ok(line_n)) =
+                (parts[0].trim().parse::<u64>(), parts[1].trim().parse::<u64>())
+            {
                 return build_ts_diag(parts[2], line_n, col_n, rest.trim(), trimmed);
             }
         }
+    }
+
+    // Format 3: GCC / Clang / Go / Zig / Java / Swift -> file:line:col: error: msg  OR  file:line: error: msg
+    if let Some(diag) = parse_colon_style_diag(trimmed) {
+        return Some(diag);
+    }
+
+    // Format 4: Python syntax/compileall errors -> SyntaxError: invalid syntax (app.py, line 10)
+    for err_kind in [
+        "SyntaxError:",
+        "IndentationError:",
+        "TabError:",
+        "NameError:",
+        "TypeError:",
+    ] {
+        if trimmed.starts_with(err_kind) {
+            return Some(Diagnostic {
+                level: "error".to_string(),
+                code: Some(err_kind.trim_end_matches(':').to_string()),
+                message: trimmed[err_kind.len()..].trim().to_string(),
+                file: None,
+                line: None,
+                column: None,
+                rendered: Some(trimmed.to_string()),
+            });
+        }
+    }
+
+    // Format 5: PHP lint -> Parse error: ... in /path/foo.php on line 12
+    if let Some(after_parse) = trimmed
+        .strip_prefix("Parse error:")
+        .or_else(|| trimmed.strip_prefix("Fatal error:"))
+    {
+        if let Some((msg_part, loc_part)) = after_parse.rsplit_once(" in ") {
+            if let Some((file, line_str)) = loc_part.rsplit_once(" on line ") {
+                return Some(Diagnostic {
+                    level: "error".to_string(),
+                    code: Some("PHP".to_string()),
+                    message: msg_part.trim().to_string(),
+                    file: Some(file.trim().to_string()),
+                    line: line_str.trim().parse::<u64>().ok(),
+                    column: None,
+                    rendered: Some(trimmed.to_string()),
+                });
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_colon_style_diag(trimmed: &str) -> Option<Diagnostic> {
+    // Avoid matching URLs like http://localhost:5173
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return None;
+    }
+
+    let parts: Vec<&str> = trimmed.splitn(4, ':').collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let file = parts[0].trim();
+    if file.is_empty() || file.contains(' ') {
+        return None;
+    }
+    let line_n = parts[1].trim().parse::<u64>().ok()?;
+
+    // Case A: file:line:col: rest
+    if parts.len() == 4 {
+        if let Ok(col_n) = parts[2].trim().parse::<u64>() {
+            let rest = parts[3].trim();
+            return classify_colon_rest(file, line_n, Some(col_n), rest, trimmed);
+        }
+    }
+
+    // Case B: file:line: rest (e.g. javac: Main.java:10: error: ';' expected)
+    let rest_idx = trimmed.find(':')? + 1;
+    let after_file = &trimmed[rest_idx..];
+    let second_colon = after_file.find(':')?;
+    let rest = after_file[second_colon + 1..].trim();
+    classify_colon_rest(file, line_n, None, rest, trimmed)
+}
+
+fn classify_colon_rest(
+    file: &str,
+    line_n: u64,
+    col_n: Option<u64>,
+    rest: &str,
+    raw: &str,
+) -> Option<Diagnostic> {
+    let lower = rest.to_ascii_lowercase();
+    if lower.starts_with("error:") || lower.starts_with("fatal error:") {
+        let msg = rest.split_once(':').map(|(_, m)| m.trim()).unwrap_or(rest);
+        return Some(Diagnostic {
+            level: "error".to_string(),
+            code: None,
+            message: msg.to_string(),
+            file: Some(file.to_string()),
+            line: Some(line_n),
+            column: col_n,
+            rendered: Some(raw.to_string()),
+        });
+    }
+    if lower.starts_with("warning:") {
+        let msg = rest.split_once(':').map(|(_, m)| m.trim()).unwrap_or(rest);
+        return Some(Diagnostic {
+            level: "warning".to_string(),
+            code: None,
+            message: msg.to_string(),
+            file: Some(file.to_string()),
+            line: Some(line_n),
+            column: col_n,
+            rendered: Some(raw.to_string()),
+        });
+    }
+    // Go compiler errors omit "error:" prefix, e.g. "./main.go:12:5: undefined: foo"
+    if file.ends_with(".go") && col_n.is_some() && !rest.is_empty() {
+        return Some(Diagnostic {
+            level: "error".to_string(),
+            code: Some("GO".to_string()),
+            message: rest.to_string(),
+            file: Some(file.to_string()),
+            line: Some(line_n),
+            column: col_n,
+            rendered: Some(raw.to_string()),
+        });
     }
     None
 }
@@ -470,4 +662,48 @@ pub fn strip_ansi(input: &str) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_universal_parsers() {
+        // TypeScript
+        let ts = parse_tsc_or_generic_line("src/App.tsx(12,4): error TS2322: Type 'string' is not assignable").unwrap();
+        assert_eq!(ts.level, "error");
+        assert_eq!(ts.code.as_deref(), Some("TS2322"));
+        assert_eq!(ts.line, Some(12));
+
+        // GCC / Clang / Zig
+        let gcc = parse_tsc_or_generic_line("src/main.cpp:42:10: error: expected ';' before '}' token").unwrap();
+        assert_eq!(gcc.level, "error");
+        assert_eq!(gcc.file.as_deref(), Some("src/main.cpp"));
+        assert_eq!(gcc.line, Some(42));
+        assert_eq!(gcc.column, Some(10));
+
+        // Go
+        let go = parse_tsc_or_generic_line("./main.go:15:2: undefined: fmt.Printl").unwrap();
+        assert_eq!(go.level, "error");
+        assert_eq!(go.code.as_deref(), Some("GO"));
+        assert_eq!(go.line, Some(15));
+
+        // Java (javac)
+        let java = parse_tsc_or_generic_line("Main.java:8: error: ';' expected").unwrap();
+        assert_eq!(java.level, "error");
+        assert_eq!(java.file.as_deref(), Some("Main.java"));
+        assert_eq!(java.line, Some(8));
+
+        // Python
+        let py = parse_tsc_or_generic_line("SyntaxError: invalid syntax").unwrap();
+        assert_eq!(py.level, "error");
+        assert_eq!(py.code.as_deref(), Some("SyntaxError"));
+
+        // PHP
+        let php = parse_tsc_or_generic_line("Parse error: syntax error, unexpected '}' in index.php on line 19").unwrap();
+        assert_eq!(php.level, "error");
+        assert_eq!(php.file.as_deref(), Some("index.php"));
+        assert_eq!(php.line, Some(19));
+    }
 }

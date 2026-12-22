@@ -367,10 +367,18 @@ fn serve_preview_file(
     }
 
     let find_index_html = || {
-        ["dist/index.html", "build/index.html", "public/index.html", "index.html"]
-            .iter()
-            .filter_map(|p| safe_resolve_under_root(&project_dir, &project_dir.join(p)))
-            .next()
+        [
+            "dist/index.html",
+            "build/index.html",
+            "out/index.html",
+            "build/web/index.html",
+            ".output/public/index.html",
+            "public/index.html",
+            "index.html",
+        ]
+        .iter()
+        .filter_map(|p| safe_resolve_under_root(&project_dir, &project_dir.join(p)))
+        .next()
     };
 
     let candidate_opt = if rel.is_empty() {
@@ -379,6 +387,9 @@ fn serve_preview_file(
         let direct = [
             project_dir.join("dist").join(rel),
             project_dir.join("build").join(rel),
+            project_dir.join("out").join(rel),
+            project_dir.join("build/web").join(rel),
+            project_dir.join(".output/public").join(rel),
             project_dir.join("public").join(rel),
             project_dir.join(rel),
         ]

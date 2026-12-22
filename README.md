@@ -16,7 +16,7 @@
 | **Repository** | `https://github.com/AnataSim/Android-Antigravity-Live-Compiler` |
 | **Binary Name** | `agv-viz` (Pure Rust, **0 external crates**, ~600 KB release binary) |
 | **Antigravity Skill** | `/compile` (`.agents/skills/compile/SKILL.md`) |
-| **Supported Stacks** | Rust (`cargo` / `rustc`), TypeScript/TSX (`Vite` / `tsc`), Web (`npm` / HTML / JS), Full-Stack (Frontend + Backend Reverse Proxy) |
+| **Supported Stacks (Auto-Detected)** | **Rust** (`cargo`), **TypeScript/TSX/Vue/Svelte/Astro/Next/Nuxt** (`npm`/`tsc`), **JavaScript/HTML**, **Go** (`go build`), **Python** (`compileall`), **C/C++** (`CMake`/`Make`), **Java/Kotlin** (`Gradle`/`Maven`), **Zig** (`zig build`), **C#/.NET** (`dotnet build`), **Dart/Flutter** (`dart`/`flutter web`), **PHP** (`php -l`), + **Universal `--cmd`** |
 | **Control Plane Security** | **AES-256-GCM** Payload Encryption + **HMAC-SHA256** Anti-Replay Request Auth + Strict Path Jail |
 | **License** | MIT |
 
@@ -25,9 +25,10 @@
 ## Fitur Utama
 
 - **Auto-Discovery Skill `/compile`**: Cukup clone repo ini (atau salin `.agents/skills/compile/`), Antigravity otomatis mengenali skill `/compile` di workspace kamu.
-- **Live Compiler Visualizer (seperti `npm run dev` di HP & Desktop)**:
-  - Mendeteksi otomatis proyek **Rust** (`cargo check --message-format=json`), **TypeScript/TSX** (`npm run build` / `tsc`), dan **Web**.
-  - Tombol **`Show Preview`** membuka tampilan aplikasi web asli secara penuh (`/preview/`) lengkap dengan aset Vite (`/assets/*`), SPA fallback, dan proteksi layar putih.
+- **Universal Multi-Language Live Compiler (13+ Bahasa & Framework)**:
+  - Auto-deteksi manifest & menjalankan kompiler otomatis untuk **Rust, TypeScript/TSX, Vue, Svelte, Astro, Next.js, Nuxt, Go, Python, C/C++ (CMake/Make), Java/Kotlin (Gradle/Maven), Zig, C#/.NET, Dart/Flutter, dan PHP**, plus flag `--cmd` untuk bahasa apa pun.
+  - Parser diagnostik universal yang membaca error & warning dari Cargo JSON, TypeScript/C#/MSBuild, GCC/Clang/Zig/Java/Swift, Go, Python, dan PHP.
+  - Tombol **`Show Preview`** membuka tampilan aplikasi web asli secara penuh (`/preview/`) mendukung `dist/`, `build/`, `out/`, `build/web/`, `.output/public/`, dan `public/`.
   - **Auto-Detect Full-Stack Proxy & Backend**: Otomatis membaca `server.proxy` di `vite.config.ts` / `package.json` dan menyalakan companion backend lokal.
 - **Keamanan Super Tinggi (Zero-Trust)**:
   - **AES-256-GCM** enkripsi payload untuk semua telemetri `/__agv/*` dengan WebCrypto decryption di browser.

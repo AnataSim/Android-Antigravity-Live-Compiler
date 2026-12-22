@@ -1,11 +1,11 @@
 ---
 name: compile
-description: Jalankan dan visualisasikan kompiler (Rust cargo/rustc, TypeScript/TSX Vite/tsc, Web npm, dan proyek full-stack) secara live menggunakan agv-viz dengan enkripsi AES-256-GCM, autentikasi HMAC-SHA256, reverse proxy loopback-only, dan isolasi keamanan ketat.
+description: Universal live compiler visualizer (Rust, TypeScript/TSX, Vue, Svelte, Astro, Go, Python, C/C++ CMake/Make, Java/Kotlin Gradle/Maven, Zig, C#/.NET, Dart/Flutter, PHP, & custom --cmd) dengan enkripsi AES-256-GCM, autentikasi HMAC-SHA256, reverse proxy loopback-only, dan isolasi keamanan ketat.
 ---
 
-# `/compile` — Secure Antigravity Live Compiler Visualizer (`agv-viz`)
+# `/compile` — Universal Secure Antigravity Live Compiler (`agv-viz`)
 
-Gunakan skill ini saat user memanggil `/compile`, meminta kompilasi proyek, memantau error/warning kompiler secara live, atau membuka preview aplikasi web/full-stack di Antigravity (Android/Desktop/Web).
+Gunakan skill ini saat user memanggil `/compile`, meminta kompilasi proyek bahasa/framework apa pun (Rust, React TSX, Vue, Svelte, Astro, Next.js/Nuxt, Go, Python, C/C++, Java/Kotlin, Zig, C#/.NET, Dart/Flutter, PHP, atau perintah kustom `--cmd`), memantau error/warning kompiler secara live, atau membuka preview aplikasi web/full-stack di Antigravity (Android/Desktop/Web).
 
 ## 1. Pastikan Binary `agv-viz` Tersedia (Otomatis di Konversasi / VM Mana Saja)
 Cari binary di urutan berikut:

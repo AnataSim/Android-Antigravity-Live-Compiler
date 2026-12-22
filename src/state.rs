@@ -8,6 +8,16 @@ pub enum ProjectKind {
     Rust,
     WebTs,
     WebJs,
+    Go,
+    Python,
+    CMake,
+    Make,
+    Gradle,
+    Maven,
+    Zig,
+    DotNet,
+    DartFlutter,
+    Php,
     Unknown,
 }
 
@@ -17,6 +27,16 @@ impl ProjectKind {
             ProjectKind::Rust => "rust",
             ProjectKind::WebTs => "web-ts",
             ProjectKind::WebJs => "web-js",
+            ProjectKind::Go => "go",
+            ProjectKind::Python => "python",
+            ProjectKind::CMake => "cmake",
+            ProjectKind::Make => "make",
+            ProjectKind::Gradle => "gradle",
+            ProjectKind::Maven => "maven",
+            ProjectKind::Zig => "zig",
+            ProjectKind::DotNet => "dotnet",
+            ProjectKind::DartFlutter => "dart-flutter",
+            ProjectKind::Php => "php",
             ProjectKind::Unknown => "unknown",
         }
     }
@@ -24,9 +44,19 @@ impl ProjectKind {
     pub fn label(&self) -> &'static str {
         match self {
             ProjectKind::Rust => "Rust (Cargo / rustc)",
-            ProjectKind::WebTs => "Web / TypeScript (Vite / tsc)",
-            ProjectKind::WebJs => "Web / JavaScript (npm / vite)",
-            ProjectKind::Unknown => "Generic Project",
+            ProjectKind::WebTs => "Web / TypeScript (Vite / TSX / Vue / Svelte / tsc)",
+            ProjectKind::WebJs => "Web / JavaScript (npm / Static HTML)",
+            ProjectKind::Go => "Go (go build)",
+            ProjectKind::Python => "Python (compileall / syntax check)",
+            ProjectKind::CMake => "C / C++ (CMake)",
+            ProjectKind::Make => "C / C++ / Universal (Make)",
+            ProjectKind::Gradle => "Java / Kotlin (Gradle)",
+            ProjectKind::Maven => "Java (Maven)",
+            ProjectKind::Zig => "Zig (zig build)",
+            ProjectKind::DotNet => "C# / .NET (dotnet build)",
+            ProjectKind::DartFlutter => "Dart / Flutter (analyze / web)",
+            ProjectKind::Php => "PHP (php -l)",
+            ProjectKind::Unknown => "Universal / Custom Command",
         }
     }
 }
@@ -277,13 +307,50 @@ pub fn now_epoch() -> u64 {
 pub fn detect_project_kind(dir: &Path) -> ProjectKind {
     if dir.join("Cargo.toml").exists() {
         ProjectKind::Rust
+    } else if dir.join("go.mod").exists() {
+        ProjectKind::Go
     } else if dir.join("tsconfig.json").exists() {
         ProjectKind::WebTs
     } else if dir.join("package.json").exists() || dir.join("index.html").exists() {
         ProjectKind::WebJs
+    } else if dir.join("CMakeLists.txt").exists() {
+        ProjectKind::CMake
+    } else if dir.join("build.zig").exists() {
+        ProjectKind::Zig
+    } else if dir.join("build.gradle").exists() || dir.join("build.gradle.kts").exists() {
+        ProjectKind::Gradle
+    } else if dir.join("pom.xml").exists() {
+        ProjectKind::Maven
+    } else if dir.join("pubspec.yaml").exists() {
+        ProjectKind::DartFlutter
+    } else if dir.join("pyproject.toml").exists()
+        || dir.join("requirements.txt").exists()
+        || dir.join("setup.py").exists()
+        || has_file_with_ext(dir, "py")
+    {
+        ProjectKind::Python
+    } else if has_file_with_ext(dir, "csproj") || has_file_with_ext(dir, "sln") {
+        ProjectKind::DotNet
+    } else if dir.join("composer.json").exists() || has_file_with_ext(dir, "php") {
+        ProjectKind::Php
+    } else if dir.join("Makefile").exists() || dir.join("makefile").exists() {
+        ProjectKind::Make
     } else {
         ProjectKind::Unknown
     }
+}
+
+fn has_file_with_ext(dir: &Path, ext: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        e.path()
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.eq_ignore_ascii_case(ext))
+            .unwrap_or(false)
+    })
 }
 
 pub fn detect_has_npm_build(dir: &Path) -> bool {
@@ -301,9 +368,17 @@ pub fn detect_has_npm_build(dir: &Path) -> bool {
 }
 
 pub fn detect_has_web_preview(dir: &Path) -> bool {
-    ["dist/index.html", "build/index.html", "public/index.html", "index.html"]
-        .iter()
-        .any(|p| dir.join(p).is_file())
+    [
+        "dist/index.html",
+        "build/index.html",
+        "out/index.html",
+        "build/web/index.html",
+        ".output/public/index.html",
+        "public/index.html",
+        "index.html",
+    ]
+    .iter()
+    .any(|p| dir.join(p).is_file())
 }
 
 pub fn default_command_label(kind: &ProjectKind, has_npm_build: bool) -> &'static str {
@@ -323,7 +398,17 @@ pub fn default_command_label(kind: &ProjectKind, has_npm_build: bool) -> &'stati
                 "static HTML validation"
             }
         }
-        ProjectKind::Unknown => "custom command",
+        ProjectKind::Go => "go build ./...",
+        ProjectKind::Python => "python3 -m compileall -q .",
+        ProjectKind::CMake => "cmake -B build && cmake --build build",
+        ProjectKind::Make => "make",
+        ProjectKind::Gradle => "gradle build / ./gradlew compileJava",
+        ProjectKind::Maven => "mvn -q compile",
+        ProjectKind::Zig => "zig build",
+        ProjectKind::DotNet => "dotnet build --nologo",
+        ProjectKind::DartFlutter => "dart analyze / flutter build web",
+        ProjectKind::Php => "php -l (lint all .php)",
+        ProjectKind::Unknown => "custom command (--cmd)",
     }
 }
 
