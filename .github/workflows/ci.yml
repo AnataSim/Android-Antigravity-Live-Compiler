@@ -1,0 +1,20 @@
+name: Rust CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit & cryptographic security tests
+        run: cargo test --verbose
+      - name: Build release binary (zero warnings)
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo build --release
