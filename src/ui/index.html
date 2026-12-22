@@ -359,7 +359,7 @@
       combined.set(ct, 0);
       combined.set(tag, ct.length);
 
-      const aad = enc.encode(`agv-viz-v1|${path}|${env.ts}`);
+      const aad = enc.encode(`agv-viz-v1|${method}|${path}|${nonce}|${env.ts}`);
       const plainBuf = await crypto.subtle.decrypt(
         { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
         encKeyObj,
@@ -379,15 +379,18 @@
     }
 
     function openPreview() {
-      const targetUrl = (lastState && lastState.preview_url) ? lastState.preview_url : '/preview/';
-      window.location.href = targetUrl;
+      const candidate = (lastState && lastState.preview_url) ? String(lastState.preview_url) : '/preview/';
+      const isSafe = candidate === '/preview/' || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(candidate);
+      window.location.href = isSafe ? candidate : '/preview/';
     }
 
     function escapeHtml(str) {
       return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     function render(state) {
@@ -407,15 +410,16 @@
       const extraBackend = state.backend_status ? `  •  Backend: ${state.backend_status}` : '';
       document.getElementById('cmdLabel').textContent = state.command_label + '  •  ' + state.project_dir + extraBackend;
 
+      const safeStatus = ['idle', 'compiling', 'success', 'failed'].includes(state.status) ? state.status : 'idle';
       const pill = document.getElementById('statusPill');
-      pill.className = 'status-pill status-' + state.status;
-      document.getElementById('statusText').textContent = state.status;
+      pill.className = 'status-pill status-' + safeStatus;
+      document.getElementById('statusText').textContent = safeStatus;
 
       const watchBtn = document.getElementById('watchBtn');
       watchBtn.textContent = state.watch_enabled ? 'Watch: ON' : 'Watch: OFF';
-      watchBtn.classList.toggle('active', state.watch_enabled);
+      watchBtn.classList.toggle('active', Boolean(state.watch_enabled));
 
-      const canPreview = state.status === 'success' && state.has_web_preview !== false;
+      const canPreview = safeStatus === 'success' && state.has_web_preview !== false;
       const previewBtn = document.getElementById('previewBtn');
       previewBtn.classList.toggle('hidden', !canPreview);
 
@@ -426,7 +430,7 @@
 
       const diagList = document.getElementById('diagList');
       if (!state.diagnostics || state.diagnostics.length === 0) {
-        diagList.innerHTML = state.status === 'success'
+        diagList.innerHTML = safeStatus === 'success'
           ? `<div class="empty">
                <div class="c-green" style="margin-bottom:${canPreview ? '14px' : '0'};font-weight:600;">Build succeeded with 0 errors and 0 warnings.</div>
                ${canPreview ? '<button style="background:var(--green);color:#0b0e14;border-color:var(--green);" onclick="openPreview()">Show Preview</button>' : ''}
@@ -434,13 +438,14 @@
           : '<div class="empty">No diagnostics reported.</div>';
       } else {
         diagList.innerHTML = state.diagnostics.map(d => {
+          const safeLevel = ['error', 'warning', 'note'].includes(d.level) ? d.level : 'note';
           const loc = d.file ? `${d.file}${d.line ? ':' + d.line : ''}${d.column ? ':' + d.column : ''}` : '';
           const code = d.code ? `<span class="badge">${escapeHtml(d.code)}</span>` : '';
           const snippet = d.rendered ? `<pre class="snippet">${escapeHtml(d.rendered)}</pre>` : '';
           return `
-            <div class="diag-card ${escapeHtml(d.level)}">
+            <div class="diag-card ${safeLevel}">
               <div class="diag-head">
-                <span class="diag-level ${escapeHtml(d.level)}">${escapeHtml(d.level)}</span>
+                <span class="diag-level ${safeLevel}">${escapeHtml(safeLevel)}</span>
                 ${code}
                 ${loc ? `<span class="diag-loc">${escapeHtml(loc)}</span>` : ''}
               </div>

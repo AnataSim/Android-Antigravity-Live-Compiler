@@ -1,19 +1,51 @@
 use crate::compiler::run_build;
 use crate::json::escape_json_str;
 use crate::security::{
-    is_allowed_host_header, is_safe_loopback_target, safe_resolve_under_root, SecurityContext,
+    is_allowed_dashboard_navigation, is_allowed_host_header, is_allowed_raw_root_web_file,
+    is_safe_loopback_target, is_valid_http_header, safe_resolve_under_root, SecurityContext,
 };
 use crate::state::SharedState;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 const INDEX_HTML_TEMPLATE: &str = include_str!("ui/index.html");
+const MAX_CONCURRENT_CONNS: usize = 64;
+const MAX_LINE_BYTES: usize = 8192;
+const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+const MAX_PREVIEW_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+struct ConnGuard(Arc<AtomicUsize>);
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Reads a single `\n`-terminated line up to `max_bytes`, preventing unbounded memory allocation DoS.
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let n = reader
+        .by_ref()
+        .take((max_bytes + 1) as u64)
+        .read_until(b'\n', &mut buf)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Line exceeds maximum length",
+        ));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid UTF-8 in HTTP header"))
+}
 
 /// Starts the hardened native Rust HTTP + Reverse Proxy server on `host:port`.
-/// All `/__agv/*` control endpoints require HMAC-SHA256 request authentication with anti-replay
-/// nonces and return AES-256-GCM encrypted JSON envelopes.
 pub fn start_server(
     host: &str,
     port: u16,
@@ -23,16 +55,33 @@ pub fn start_server(
 ) -> std::io::Result<()> {
     let addr = format!("{}:{}", host, port);
     let listener = TcpListener::bind(&addr)?;
+    let active_conns = Arc::new(AtomicUsize::new(0));
     eprintln!(
         "agv-viz secure live dashboard listening on http://{} [AES-256-GCM + HMAC-SHA256]",
         addr
     );
 
-    for stream in listener.incoming().flatten() {
+    for mut stream in listener.incoming().flatten() {
+        let prev = active_conns.fetch_add(1, Ordering::SeqCst);
+        if prev >= MAX_CONCURRENT_CONNS {
+            active_conns.fetch_sub(1, Ordering::SeqCst);
+            let _ = write_secure_response(
+                &mut stream,
+                "503 Service Unavailable",
+                "application/json",
+                "{\"error\":\"Too many concurrent connections\"}",
+                false,
+                false,
+            );
+            continue;
+        }
+
+        let guard = ConnGuard(active_conns.clone());
         let st = state.clone();
         let sc = sec.clone();
         let cmd = custom_cmd.clone();
         std::thread::spawn(move || {
+            let _guard = guard;
             let _ = handle_connection(stream, port, st, sc, cmd);
         });
     }
@@ -47,18 +96,43 @@ fn handle_connection(
     custom_cmd: Option<String>,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(20)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line)? == 0 {
-        return Ok(());
-    }
+
+    let request_line = match read_bounded_line(&mut reader, MAX_LINE_BYTES) {
+        Ok(Some(line)) => line,
+        Ok(None) => return Ok(()),
+        Err(_) => {
+            return write_secure_response(
+                &mut stream,
+                "414 URI Too Long",
+                "application/json",
+                "{\"error\":\"Request line too long or invalid\"}",
+                false,
+                false,
+            );
+        }
+    };
 
     let mut headers: Vec<(String, String)> = Vec::new();
-    let mut content_length: usize = 0;
+    let mut content_length: Option<usize> = None;
 
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line == "\r\n" || line == "\n" {
+        let line = match read_bounded_line(&mut reader, MAX_LINE_BYTES) {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(_) => {
+                return write_secure_response(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    "application/json",
+                    "{\"error\":\"Header line too large\"}",
+                    false,
+                    false,
+                );
+            }
+        };
+        if line == "\r\n" || line == "\n" {
             break;
         }
         if headers.len() >= 100 {
@@ -74,27 +148,79 @@ fn handle_connection(
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_string();
             let val = v.trim().to_string();
+            if !is_valid_http_header(&key, &val) {
+                return write_secure_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    "{\"error\":\"Malformed HTTP header\"}",
+                    false,
+                    false,
+                );
+            }
+            // Reject Transfer-Encoding to eliminate CL.TE / TE.CL HTTP request smuggling
+            if key.eq_ignore_ascii_case("transfer-encoding") {
+                return write_secure_response(
+                    &mut stream,
+                    "501 Not Implemented",
+                    "application/json",
+                    "{\"error\":\"Transfer-Encoding is not supported\"}",
+                    false,
+                    false,
+                );
+            }
             if key.eq_ignore_ascii_case("content-length") {
-                content_length = val.parse().unwrap_or(0);
+                if content_length.is_some() {
+                    return write_secure_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        "{\"error\":\"Duplicate Content-Length header\"}",
+                        false,
+                        false,
+                    );
+                }
+                let Ok(parsed_len) = val.parse::<usize>() else {
+                    return write_secure_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        "{\"error\":\"Invalid Content-Length\"}",
+                        false,
+                        false,
+                    );
+                };
+                if parsed_len > MAX_BODY_BYTES {
+                    return write_secure_response(
+                        &mut stream,
+                        "413 Payload Too Large",
+                        "application/json",
+                        "{\"error\":\"Payload exceeds 10 MiB limit\"}",
+                        false,
+                        false,
+                    );
+                }
+                content_length = Some(parsed_len);
             }
             headers.push((key, val));
         }
     }
 
-    // DNS Rebinding Protection
+    // Strict DNS Rebinding & Duplicate-Host Protection
     if !is_allowed_host_header(&headers, port) {
         return write_secure_response(
             &mut stream,
             "403 Forbidden",
             "application/json",
-            "{\"error\":\"Forbidden Host header\"}",
+            "{\"error\":\"Forbidden or missing Host header\"}",
             false,
             false,
         );
     }
 
-    let mut body = vec![0u8; content_length.min(10 * 1024 * 1024)];
-    if !body.is_empty() {
+    let body_len = content_length.unwrap_or(0);
+    let mut body = vec![0u8; body_len];
+    if body_len > 0 {
         reader.read_exact(&mut body)?;
     }
 
@@ -104,11 +230,37 @@ fn handle_connection(
     }
     let method = parts[0];
     let raw_uri = parts[1];
+
+    // Enforce origin-form URI (prevents `GET http://evil.com/` open-proxy & authority smuggling)
+    if !raw_uri.starts_with('/')
+        || raw_uri.starts_with("//")
+        || raw_uri.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+    {
+        return write_secure_response(
+            &mut stream,
+            "400 Bad Request",
+            "application/json",
+            "{\"error\":\"Invalid request URI\"}",
+            false,
+            false,
+        );
+    }
+
     let path = raw_uri.split('?').next().unwrap_or("/");
 
-    // 1. Dashboard UI & Minimal Health Probe
+    // 1. Dashboard UI (isolated from /preview/ scripts via Sec-Fetch-* & Referer guards) & Health Probe
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => {
+            if !is_allowed_dashboard_navigation(&headers) {
+                return write_secure_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "application/json",
+                    "{\"error\":\"Cross-context programmatic fetch of dashboard keys is forbidden\"}",
+                    false,
+                    false,
+                );
+            }
             let rendered = INDEX_HTML_TEMPLATE
                 .replace("__AGV_ENC_KEY_HEX__", &sec.enc_key_hex())
                 .replace("__AGV_MAC_KEY_HEX__", &sec.mac_key_hex());
@@ -122,6 +274,16 @@ fn handle_connection(
             );
         }
         ("HEAD", "/") | ("HEAD", "/index.html") => {
+            if !is_allowed_dashboard_navigation(&headers) {
+                return write_secure_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "application/json",
+                    "",
+                    true,
+                    false,
+                );
+            }
             return write_secure_response(
                 &mut stream,
                 "200 OK",
@@ -157,23 +319,39 @@ fn handle_connection(
     }
 
     // 2. Authenticated & AES-256-GCM Encrypted Control Plane (/__agv/*)
-    if path.starts_with("/__agv/") {
-        if let Err(reason) = sec.verify_hmac_request(method, path, &headers, &body) {
-            let err = format!("{{\"error\":{}}}", escape_json_str(reason));
-            return write_secure_response(
-                &mut stream,
-                "401 Unauthorized",
-                "application/json; charset=utf-8",
-                &err,
-                false,
-                false,
-            );
-        }
+    if path == "/__agv" || path.starts_with("/__agv/") {
+        let req_nonce = match sec.verify_hmac_request(method, path, &headers, &body) {
+            Ok(n) => n,
+            Err(reason) => {
+                let status = if reason == "Rate limit exceeded" {
+                    "429 Too Many Requests"
+                } else {
+                    "401 Unauthorized"
+                };
+                let err = format!("{{\"error\":{}}}", escape_json_str(reason));
+                return write_secure_response(
+                    &mut stream,
+                    status,
+                    "application/json; charset=utf-8",
+                    &err,
+                    false,
+                    false,
+                );
+            }
+        };
 
         match (method, path) {
             ("GET", "/__agv/state") => {
                 let plain_json = state.lock().unwrap().to_json();
-                return write_encrypted_json(&mut stream, &sec, path, "200 OK", &plain_json);
+                return write_encrypted_json(
+                    &mut stream,
+                    &sec,
+                    method,
+                    path,
+                    &req_nonce,
+                    "200 OK",
+                    &plain_json,
+                );
             }
             ("POST", "/__agv/build") => {
                 let st_clone = state.clone();
@@ -181,7 +359,15 @@ fn handle_connection(
                 std::thread::spawn(move || {
                     run_build(&st_clone, cmd_clone.as_deref());
                 });
-                return write_encrypted_json(&mut stream, &sec, path, "202 Accepted", "{\"ok\":true}");
+                return write_encrypted_json(
+                    &mut stream,
+                    &sec,
+                    method,
+                    path,
+                    &req_nonce,
+                    "202 Accepted",
+                    "{\"ok\":true}",
+                );
             }
             ("POST", "/__agv/watch/toggle") => {
                 let enabled = {
@@ -191,7 +377,15 @@ fn handle_connection(
                     st.watch_enabled
                 };
                 let plain = format!("{{\"watch_enabled\":{}}}", enabled);
-                return write_encrypted_json(&mut stream, &sec, path, "200 OK", &plain);
+                return write_encrypted_json(
+                    &mut stream,
+                    &sec,
+                    method,
+                    path,
+                    &req_nonce,
+                    "200 OK",
+                    &plain,
+                );
             }
             _ => {
                 return write_secure_response(
@@ -206,7 +400,7 @@ fn handle_connection(
         }
     }
 
-    // 3. Loopback-Only Reverse Proxy Rules (auto-detected from vite.config / package.json or --proxy)
+    // 3. Loopback-Only Reverse Proxy Rules
     let matched_proxy = {
         let st = state.lock().unwrap();
         st.proxy_rules
@@ -229,7 +423,14 @@ fn handle_connection(
                 false,
             );
         }
-        return proxy_to_backend(&mut stream, method, raw_uri, &headers, &body, &rule.target_host_port);
+        return proxy_to_backend(
+            &mut stream,
+            method,
+            raw_uri,
+            &headers,
+            &body,
+            &rule.target_host_port,
+        );
     }
 
     // 4. Static Preview & Sandboxed Asset Serving
@@ -250,11 +451,13 @@ fn handle_connection(
 fn write_encrypted_json(
     stream: &mut TcpStream,
     sec: &SecurityContext,
+    method: &str,
     path: &str,
+    req_nonce: &str,
     status: &str,
     plaintext_json: &str,
 ) -> std::io::Result<()> {
-    match sec.encrypt_json_envelope(path, plaintext_json) {
+    match sec.encrypt_json_envelope(method, path, req_nonce, plaintext_json) {
         Ok(envelope) => write_secure_response(
             stream,
             status,
@@ -324,10 +527,21 @@ fn proxy_to_backend(
     )?;
 
     for (k, v) in headers {
-        // Strip hop-by-hop and internal agv-viz auth headers so session credentials never leak to backend
-        if k.eq_ignore_ascii_case("host")
-            || k.eq_ignore_ascii_case("connection")
-            || k.to_ascii_lowercase().starts_with("x-agv-")
+        let lower = k.to_ascii_lowercase();
+        // Strip all RFC 7230 hop-by-hop headers and internal agv-viz auth headers
+        if matches!(
+            lower.as_str(),
+            "host"
+                | "connection"
+                | "keep-alive"
+                | "proxy-authenticate"
+                | "proxy-authorization"
+                | "te"
+                | "trailer"
+                | "transfer-encoding"
+                | "upgrade"
+        ) || lower.starts_with("x-agv-")
+            || !is_valid_http_header(k, v)
         {
             continue;
         }
@@ -360,43 +574,65 @@ fn serve_preview_file(
         .unwrap_or(req_path)
         .trim_start_matches('/');
 
-    // Reject null bytes, traversal, and URL-encoded traversal
+    // Reject null bytes, backslashes, traversal, and URL-encoded traversal
     let rel_lower = rel.to_ascii_lowercase();
-    if rel.contains("..") || rel.contains('\0') || rel_lower.contains("%2e") || rel_lower.contains("%2f") {
-        return write_secure_response(stream, "403 Forbidden", "text/plain", "Forbidden", head_only, false);
+    if rel.contains("..")
+        || rel.contains('\\')
+        || rel.contains('\0')
+        || rel_lower.contains("%2e")
+        || rel_lower.contains("%2f")
+        || rel_lower.contains("%5c")
+        || rel_lower.contains("%00")
+    {
+        return write_secure_response(
+            stream,
+            "403 Forbidden",
+            "text/plain",
+            "Forbidden",
+            head_only,
+            false,
+        );
     }
 
-    let find_index_html = || {
-        [
-            "dist/index.html",
-            "build/index.html",
-            "out/index.html",
-            "build/web/index.html",
-            ".output/public/index.html",
-            "public/index.html",
-            "index.html",
-        ]
+    // Determine whether the project has a dedicated compiled web output directory.
+    // If it does, jail static asset serving strictly to that output directory (+ `public/`),
+    // preventing arbitrary source-tree disclosure (e.g. `src/App.tsx`, `Cargo.toml`).
+    let dedicated_build_dir = ["dist", "build/web", ".output/public", "out", "build"]
         .iter()
-        .filter_map(|p| safe_resolve_under_root(&project_dir, &project_dir.join(p)))
-        .next()
+        .map(|d| project_dir.join(d))
+        .find(|d| safe_resolve_under_root(&project_dir, &d.join("index.html")).is_some());
+
+    let using_raw_root = dedicated_build_dir.is_none();
+
+    let find_index_html = || -> Option<std::path::PathBuf> {
+        if let Some(ref bdir) = dedicated_build_dir {
+            safe_resolve_under_root(&project_dir, &bdir.join("index.html"))
+        } else {
+            ["public/index.html", "index.html"]
+                .iter()
+                .filter_map(|p| safe_resolve_under_root(&project_dir, &project_dir.join(p)))
+                .next()
+        }
     };
 
     let candidate_opt = if rel.is_empty() {
         find_index_html()
+    } else if let Some(ref bdir) = dedicated_build_dir {
+        let direct = [bdir.join(rel), project_dir.join("public").join(rel)]
+            .into_iter()
+            .filter_map(|p| safe_resolve_under_root(&project_dir, &p))
+            .next();
+        if direct.is_none() && is_preview_route && !rel.contains('.') {
+            find_index_html()
+        } else {
+            direct
+        }
     } else {
-        let direct = [
-            project_dir.join("dist").join(rel),
-            project_dir.join("build").join(rel),
-            project_dir.join("out").join(rel),
-            project_dir.join("build/web").join(rel),
-            project_dir.join(".output/public").join(rel),
-            project_dir.join("public").join(rel),
-            project_dir.join(rel),
-        ]
-        .into_iter()
-        .filter_map(|p| safe_resolve_under_root(&project_dir, &p))
-        .next();
-
+        let direct = [project_dir.join("public").join(rel), project_dir.join(rel)]
+            .into_iter()
+            .filter_map(|p| safe_resolve_under_root(&project_dir, &p))
+            .filter(|p| is_allowed_raw_root_web_file(p))
+            .next();
         if direct.is_none() && is_preview_route && !rel.contains('.') {
             find_index_html()
         } else {
@@ -415,15 +651,47 @@ fn serve_preview_file(
                 false,
             );
         }
-        return write_secure_response(stream, "404 Not Found", "text/plain", "Not Found", head_only, false);
+        return write_secure_response(
+            stream,
+            "404 Not Found",
+            "text/plain",
+            "Not Found",
+            head_only,
+            false,
+        );
     };
+
+    if using_raw_root && !is_allowed_raw_root_web_file(&candidate) {
+        return write_secure_response(
+            stream,
+            "403 Forbidden",
+            "text/plain",
+            "Forbidden",
+            head_only,
+            false,
+        );
+    }
+
+    if let Ok(meta) = std::fs::metadata(&candidate) {
+        if meta.len() > MAX_PREVIEW_FILE_BYTES {
+            return write_secure_response(
+                stream,
+                "413 Payload Too Large",
+                "text/plain",
+                "Preview asset exceeds 50 MiB limit",
+                head_only,
+                false,
+            );
+        }
+    }
 
     match std::fs::read(&candidate) {
         Ok(bytes) => {
             let ct = guess_content_type(&candidate);
             if ct.starts_with("text/html") && candidate == project_dir.join("index.html") {
                 let text = String::from_utf8_lossy(&bytes);
-                if text.contains(".tsx\"") || text.contains(".tsx'") || text.contains("/src/main.ts") {
+                if text.contains(".tsx\"") || text.contains(".tsx'") || text.contains("/src/main.ts")
+                {
                     let msg = if status_str == "compiling" {
                         "Compiling TypeScript/TSX bundle... Page will refresh automatically."
                     } else {
@@ -460,7 +728,14 @@ fn serve_preview_file(
             }
             stream.flush()
         }
-        Err(_) => write_secure_response(stream, "404 Not Found", "text/plain", "Not Found", head_only, false),
+        Err(_) => write_secure_response(
+            stream,
+            "404 Not Found",
+            "text/plain",
+            "Not Found",
+            head_only,
+            false,
+        ),
     }
 }
 
@@ -494,7 +769,7 @@ fn write_secure_response(
     is_dashboard: bool,
 ) -> std::io::Result<()> {
     let extra_headers = if is_dashboard {
-        "X-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'\r\n"
+        "X-Frame-Options: DENY\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n"
     } else {
         ""
     };

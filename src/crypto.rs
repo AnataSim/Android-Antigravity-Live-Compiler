@@ -227,6 +227,19 @@ struct Aes256 {
     round_keys: [[u8; 16]; 15],
 }
 
+impl Drop for Aes256 {
+    fn drop(&mut self) {
+        for rk in &mut self.round_keys {
+            for b in rk.iter_mut() {
+                unsafe {
+                    std::ptr::write_volatile(b, 0);
+                }
+            }
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl Aes256 {
     fn new(key: &[u8; 32]) -> Self {
         let mut w = [[0u8; 4]; 60];

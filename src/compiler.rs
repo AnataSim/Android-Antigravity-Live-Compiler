@@ -165,18 +165,15 @@ pub fn run_build(state: &SharedState, custom_cmd: Option<&str>) {
         if let Some(stderr) = stderr {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
-                let clean = strip_ansi(&line);
+                let clean = truncate_str(&strip_ansi(&line), 4096);
                 let mut st = state_err.lock().unwrap();
                 if let Some(url) = extract_local_url(&clean) {
                     st.preview_url = Some(url);
                 }
                 if let Some(diag) = parse_tsc_or_generic_line(&clean) {
-                    st.diagnostics.push(diag);
+                    push_bounded_diag(&mut st.diagnostics, diag);
                 }
-                st.logs.push(clean);
-                if st.logs.len() > 500 {
-                    st.logs.remove(0);
-                }
+                push_bounded_log(&mut st.logs, clean);
                 st.bump();
             }
         }
@@ -185,16 +182,16 @@ pub fn run_build(state: &SharedState, custom_cmd: Option<&str>) {
     if let Some(stdout) = stdout {
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
-            let clean = strip_ansi(&line);
+            let clean = truncate_str(&strip_ansi(&line), 4096);
             if project_kind == ProjectKind::Rust && custom_cmd.is_none() {
-                if let Some(diag) = parse_cargo_json_line(&clean) {
+                if let Some(diag) = parse_cargo_json_line(&line) {
                     let mut st = state.lock().unwrap();
                     if let Some(ref rendered) = diag.rendered {
                         for rline in rendered.lines() {
-                            st.logs.push(rline.to_string());
+                            push_bounded_log(&mut st.logs, truncate_str(rline, 4096));
                         }
                     }
-                    st.diagnostics.push(diag);
+                    push_bounded_diag(&mut st.diagnostics, diag);
                     st.bump();
                     continue;
                 }
@@ -208,12 +205,9 @@ pub fn run_build(state: &SharedState, custom_cmd: Option<&str>) {
                 st.preview_url = Some(url);
             }
             if let Some(diag) = parse_tsc_or_generic_line(&clean) {
-                st.diagnostics.push(diag);
+                push_bounded_diag(&mut st.diagnostics, diag);
             }
-            st.logs.push(clean);
-            if st.logs.len() > 500 {
-                st.logs.remove(0);
-            }
+            push_bounded_log(&mut st.logs, clean);
             st.bump();
         }
     }
@@ -230,6 +224,35 @@ pub fn run_build(state: &SharedState, custom_cmd: Option<&str>) {
         BuildStatus::Failed
     };
     st.bump();
+}
+
+const MAX_DIAGNOSTICS: usize = 200;
+const MAX_LOGS: usize = 500;
+
+fn truncate_str(s: &str, max_chars: usize) -> String {
+    if s.len() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push_str(" ...[truncated]");
+    out
+}
+
+fn push_bounded_log(logs: &mut Vec<String>, line: String) {
+    if logs.len() >= MAX_LOGS {
+        logs.remove(0);
+    }
+    logs.push(line);
+}
+
+fn push_bounded_diag(diags: &mut Vec<Diagnostic>, diag: Diagnostic) {
+    if diags.len() < MAX_DIAGNOSTICS {
+        diags.push(diag);
+    }
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// Spawns an optional companion backend command (or auto-detected sibling Rust/Node backend if proxy target port is closed).
@@ -281,22 +304,21 @@ fn detect_companion_backend(project_dir: &Path) -> Option<(std::path::PathBuf, S
     candidates.push(project_dir.join("server"));
 
     for dir in candidates {
-        if dir == project_dir {
+        if dir == project_dir || crate::security::is_sensitive_path(&dir) {
             continue;
         }
         let cargo_toml = dir.join("Cargo.toml");
         if cargo_toml.is_file() {
-            // Check if a release binary already exists in target/release
             if let Some(bin_path) = find_prebuilt_rust_binary(&dir) {
                 let workdir = dir.parent().unwrap_or(&dir).to_path_buf();
-                return Some((workdir, bin_path.to_string_lossy().to_string()));
+                return Some((workdir, shell_quote(&bin_path.to_string_lossy())));
             }
             let workdir = dir.parent().unwrap_or(&dir).to_path_buf();
             return Some((
                 workdir,
                 format!(
                     "cargo run --release --manifest-path {}",
-                    cargo_toml.to_string_lossy()
+                    shell_quote(&cargo_toml.to_string_lossy())
                 ),
             ));
         }
@@ -320,6 +342,9 @@ fn find_prebuilt_rust_binary(backend_dir: &Path) -> Option<std::path::PathBuf> {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("name") {
             let val = rest.trim_start().strip_prefix('=')?.trim().trim_matches('"');
+            if val.is_empty() || val.contains('/') || val.contains("..") {
+                continue;
+            }
             let release_bin = backend_dir.join("target").join("release").join(val);
             if release_bin.is_file() {
                 return Some(release_bin);
@@ -356,23 +381,39 @@ fn spawn_backend_process(state: SharedState, workdir: std::path::PathBuf, cmd_st
                     st.backend_status = Some(format!("Running ({})", cmd_str));
                     st.bump();
                 }
+                // Drain BOTH stdout and stderr to prevent 64 KiB OS pipe buffer deadlocks
+                if let Some(stdout) = proc.stdout.take() {
+                    let st_out = state.clone();
+                    std::thread::spawn(move || {
+                        let reader = BufReader::new(stdout);
+                        for line in reader.lines().map_while(Result::ok) {
+                            let mut st = st_out.lock().unwrap();
+                            push_bounded_log(
+                                &mut st.logs,
+                                truncate_str(&format!("[backend] {}", strip_ansi(&line)), 4096),
+                            );
+                            st.bump();
+                        }
+                    });
+                }
                 if let Some(stderr) = proc.stderr.take() {
                     let st_err = state.clone();
                     std::thread::spawn(move || {
                         let reader = BufReader::new(stderr);
                         for line in reader.lines().map_while(Result::ok) {
                             let mut st = st_err.lock().unwrap();
-                            st.logs.push(format!("[backend] {}", strip_ansi(&line)));
-                            if st.logs.len() > 500 {
-                                st.logs.remove(0);
-                            }
+                            push_bounded_log(
+                                &mut st.logs,
+                                truncate_str(&format!("[backend] {}", strip_ansi(&line)), 4096),
+                            );
                             st.bump();
                         }
                     });
                 }
                 let status = proc.wait();
                 let mut st = state.lock().unwrap();
-                st.backend_status = Some(format!("Exited ({:?})", status.ok().and_then(|s| s.code())));
+                st.backend_status =
+                    Some(format!("Exited ({:?})", status.ok().and_then(|s| s.code())));
                 st.bump();
             }
             Err(e) => {
@@ -394,17 +435,28 @@ pub fn parse_cargo_json_line(line: &str) -> Option<Diagnostic> {
         return None;
     }
     let msg = val.get("message")?;
-    let level = msg.get("level")?.as_str()?.to_string();
-    if level == "failure-note" {
+    let raw_level = msg.get("level")?.as_str()?;
+    if raw_level == "failure-note" {
         return None;
     }
-    let message = msg.get("message")?.as_str()?.to_string();
+    // Strictly normalize level to prevent HTML attribute injection via crafted JSON
+    let level = match raw_level {
+        "error" | "error: internal compiler error" => "error",
+        "warning" => "warning",
+        _ => "note",
+    }
+    .to_string();
+
+    let message = truncate_str(msg.get("message")?.as_str()?, 2048);
     let code = msg
         .get("code")
         .and_then(|c| c.get("code"))
         .and_then(|c| c.as_str())
-        .map(|s| s.to_string());
-    let rendered = msg.get("rendered").and_then(|r| r.as_str()).map(|s| s.to_string());
+        .map(|s| truncate_str(s, 64));
+    let rendered = msg
+        .get("rendered")
+        .and_then(|r| r.as_str())
+        .map(|s| truncate_str(s, 8192));
 
     let mut file = None;
     let mut line_num = None;
@@ -416,7 +468,10 @@ pub fn parse_cargo_json_line(line: &str) -> Option<Diagnostic> {
             .find(|s| matches!(s.get("is_primary"), Some(crate::json::JsonValue::Bool(true))))
             .or_else(|| spans.first());
         if let Some(span) = primary {
-            file = span.get("file_name").and_then(|f| f.as_str()).map(|s| s.to_string());
+            file = span
+                .get("file_name")
+                .and_then(|f| f.as_str())
+                .map(|s| truncate_str(s, 512));
             line_num = span.get("line_start").and_then(|l| l.as_u64());
             col_num = span.get("column_start").and_then(|c| c.as_u64());
         }

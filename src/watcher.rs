@@ -58,7 +58,12 @@ fn collect_mtimes(dir: &Path, depth: usize, out: &mut HashMap<PathBuf, SystemTim
         if crate::security::is_sensitive_path(&path) {
             continue;
         }
-        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         if meta.is_dir() {
             collect_mtimes(&path, depth + 1, out);
         } else if let Ok(mtime) = meta.modified() {

@@ -620,7 +620,12 @@ fn walk_dir(root: &Path, dir: &Path, depth: usize, out: &mut Vec<FileEntry>) {
         ) {
             continue;
         }
-        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let rel = path
             .strip_prefix(root)
             .unwrap_or(&path)

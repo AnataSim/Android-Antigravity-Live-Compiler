@@ -1,16 +1,48 @@
 use crate::compiler::run_build;
 use crate::json::{escape_json_str, parse_json, JsonValue};
 use crate::state::SharedState;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
+
+const MAX_MCP_LINE_BYTES: usize = 1024 * 1024;
 
 /// Runs the Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio
 /// so Antigravity can query compiler status, diagnostics, and trigger builds.
 pub fn run_mcp_stdio(state: SharedState, dashboard_url: String, custom_cmd: Option<String>) {
     let stdin = io::stdin();
     let stdout = io::stdout();
+    let mut reader = stdin.lock();
     let mut out = stdout.lock();
 
-    for line in stdin.lock().lines().map_while(Result::ok) {
+    loop {
+        let mut buf = Vec::new();
+        let Ok(n) = reader
+            .by_ref()
+            .take((MAX_MCP_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut buf)
+        else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_MCP_LINE_BYTES {
+            // Drain remainder of oversized line so framing recovers cleanly
+            let mut discard = [0u8; 4096];
+            while !buf.ends_with(b"\n") {
+                match reader.read(&mut discard) {
+                    Ok(0) | Err(_) => break,
+                    Ok(k) => {
+                        if discard[..k].contains(&b'\n') {
+                            break;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        let Ok(line) = String::from_utf8(buf) else {
+            continue;
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
